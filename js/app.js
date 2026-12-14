@@ -1,7 +1,7 @@
-import * as E from './engine.js?v=27';
-import { TEMPI, SISTEMI, TABELLE_VP, RIPOSO, CRITERI_PARITA, FONTI, RIDUZIONE_MAX, SMAZZATE_AMMESSE } from './regolamento.js?v=27';
-import { creaStore, chiaveEmail, emailValida } from './store.js?v=27';
-import { OMINO, MARCHIO, ICONE, GOOGLE, SEMI } from './grafica.js?v=27';
+import * as E from './engine.js?v=28';
+import { TEMPI, SISTEMI, TABELLE_VP, RIPOSO, CRITERI_PARITA, FONTI, RIDUZIONE_MAX, SMAZZATE_AMMESSE } from './regolamento.js?v=28';
+import { creaStore, chiaveEmail, emailValida } from './store.js?v=28';
+import { OMINO, MARCHIO, ICONE, GOOGLE, SEMI } from './grafica.js?v=28';
 
 // ================= Stato =================
 const S = {
@@ -360,13 +360,18 @@ function vistaProfilo() {
 }
 
 // ================= Torneo =================
+function nomeFormato(t) {
+  if (E.isElim(t)) return 'Eliminazione';
+  if (E.isClassifica(t)) return 'Per classifica';
+  return SISTEMI[t.config.sistema].nome;
+}
 function bandaTorneo() {
   const t = S.data;
-  const sist = E.isElim(t) ? 'Eliminazione' : SISTEMI[t.config.sistema].nome;
+  const sist = nomeFormato(t);
   if (t.status === 'setup') return banda(['Preparazione', 'Presenze e coppie', sist]);
   if (t.status === 'finished') return banda(['Torneo concluso', 'Classifica finale', `${t.order.length} coppie`]);
   const n = E.turnoCorrente(t);
-  return banda([`Turno ${n} di ${t.config.turni}`, sist, E.isElim(t) ? `${E.durataTurnoMin(t.config)} minuti` : `${t.config.smazzate} smazzate`]);
+  return banda([`Turno ${n} di ${t.config.turni}`, sist, E.isTempo(t) ? `${E.durataTurnoMin(t.config)} minuti` : `${t.config.smazzate} smazzate`]);
 }
 
 function vistaTorneo() {
@@ -424,11 +429,12 @@ function aggiornaDurata() {
 }
 
 function cardFormato(c) {
-  const el = c.formato === 'eliminazione';
+  const el = c.formato === 'eliminazione' || c.formato === 'classifica';
   const op = (k, nome, desc) => `<button class="opzione" role="radio" aria-checked="${(c.formato || 'punti') === k}" data-azione="cfg" data-k="formato" data-v="${k}">
     <span class="rombo"></span><span class="colonna cresce"><strong>${nome}</strong><span class="testo-s">${desc}</span></span></button>`;
   return card({ testa: 'Formato', testaCls: el ? 'rossa' : 'blu', corpo:
     op('punti', 'Punti vittoria (regolamento FIBur)', 'Turni a smazzate fisse, punti vittoria da 0 a 20, classifica unica.')
+    + op('classifica', 'Per classifica (serata tra amici)', 'Si gioca a tempo e si segnano i punti partita per partita. Primo turno a sorte, poi si sfidano le coppie vicine in classifica: 1ª contro 2ª, 3ª contro 4ª. Tutti giocano ogni turno, nessuno rigioca con la stessa coppia.')
     + op('eliminazione', 'Eliminazione (serata tra amici)', 'Si gioca a tempo: al tavolo vince la coppia che fa più punti in totale. Chi vince va avanti, chi perde continua a giocare per i posti più bassi. Tutti giocano ogni turno.') });
 }
 
@@ -465,9 +471,47 @@ function setupEliminazione() {
     <button class="btn primario blocco-w" data-azione="salva-config">Salva e continua ${ICONE.freccia}</button>`;
 }
 
+function setupClassifica() {
+  const c = S.data.config;
+  const n = nCoppiePreviste();
+  const max = n >= 2 ? E.maxTurniClassifica(n) : null;
+  const durata = E.durataPrevista(c, c.turni);
+  const crono = E.cronoprogramma(c, c.turni);
+  const conto = `${c.spiegazione} min di spiegazione, ${c.turni} turni da ${E.durataTurnoMin(c)}, ${c.turni - 1} cambi da ${c.cambio}, ${c.premiazione} min di premiazione`;
+  const crit = c.criterio === 'punti' ? 'punti' : 'vinte';
+  const op = (k, nome, desc) => `<button class="opzione" role="radio" aria-checked="${crit === k}" data-azione="cfg" data-k="criterio" data-v="${k}">
+    <span class="rombo"></span><span class="colonna cresce"><strong>${nome}</strong><span class="testo-s">${desc}</span></span></button>`;
+  return `
+    ${card({ testa: 'Il torneo', testaCls: 'blu', corpo: `
+      <div class="campo"><label for="cfg-nome">Nome del torneo</label><input id="cfg-nome" class="input" maxlength="80" value="${esc(S.meta.name)}"></div>
+      <div class="griglia-2">
+        <div class="campo"><label for="cfg-data">Data</label><input id="cfg-data" class="input" type="date" value="${esc(c.data)}"></div>
+        <div class="campo"><label for="cfg-ora">Inizio</label><input id="cfg-ora" class="input" type="time" value="${esc(c.inizio)}"></div>
+      </div>` })}
+    ${cardFormato(c)}
+    ${card({ testa: 'Minuti al tavolo', corpo: `
+      <div class="stepper"><button data-azione="minuti" data-d="-5" aria-label="Meno minuti">-</button><output class="num">${c.minuti || 45}</output><button data-azione="minuti" data-d="5" aria-label="Più minuti">+</button></div>
+      <p class="muto testo-s">Allo scadere del tempo non si inizia una nuova partita: si finisce quella in corso e si sommano i punti di tutte le partite giocate al tavolo.</p>` })}
+    ${card({ testa: 'Numero di turni', corpo: `
+      <div class="stepper"><button data-azione="turni" data-d="-1" aria-label="Meno turni">-</button><output class="num">${c.turni}</output><button data-azione="turni" data-d="1" aria-label="Più turni">+</button></div>
+      <p class="muto testo-s">${max ? `Con ${n} coppie al massimo ${max} turni${n > 2 ? ', così nessuno rigioca con la stessa coppia' : ''}.` : 'Il massimo dipende dal numero di coppie, che si conosce dopo le presenze.'}</p>
+      ${max && c.turni > max ? avviso('Troppi turni', `Con ${n} coppie si arriva al massimo a ${max} turni.`) : ''}` })}
+    ${card({ testa: 'Classifica', corpo: `
+      ${op('vinte', 'Per partite vinte', 'Conta chi vince più partite. A parità di vittorie, conta chi fa più punti a partita.')}
+      ${op('punti', 'Per punti', 'Conta chi fa più punti a partita. Le partite vinte servono solo a parità di punti.')}
+      <p class="muto testo-s">Con coppie dispari a ogni turno ne riposa una, sempre diversa: per questo conta la media a partita, così chi riposa non perde posizioni.</p>` })}
+    ${card({ cls: 'gialla', corpo: `
+      <div class="riga spazio"><span class="etichetta">Durata prevista</span><span class="badge nero" id="dur-fine">Fine ${E.formatOra(crono.fine)}</span></div>
+      <p class="titolo num">${E.formatDurata(durata)}</p>
+      <p class="testo-s" style="margin:0">${conto}.</p>
+      <div class="tiles orari">${tile('Turno', `${E.durataTurnoMin(c)}<small>min</small>`, 'bianco')}${tile('Cambio', `${c.cambio}<small>min</small>`, 'bianco')}${tile('Inizio', esc(c.inizio), 'bianco', 'dur-inizio')}</div>` })}
+    <button class="btn primario blocco-w" data-azione="salva-config">Salva e continua ${ICONE.freccia}</button>`;
+}
+
 function setupTorneo() {
   const c = S.data.config;
   if (c.formato === 'eliminazione') return setupEliminazione();
+  if (c.formato === 'classifica') return setupClassifica();
   const n = nCoppiePreviste();
   const max = E.maxTurni(c.sistema, n);
   const sugg = E.sistemaSuggerito(n, c.turni);
@@ -542,7 +586,7 @@ function setupCoppie() {
       ${elencoCoppie()}
       ${err.length ? avviso('Da correggere', `${err.map(esc).join(' ')} Correggi nella scheda "Torneo".`) : ''}
       ${card({ cls: 'gialla', corpo: `<div class="riga"><span class="mini-omino">${OMINO}</span><div class="colonna"><span class="etichetta">Pronto a partire</span>
-        ${E.isElim(t) ? `<strong>Eliminazione</strong><span class="testo-s">${E.turniEliminazione(t.order.length)} turni da ${E.durataTurnoMin(t.config)} minuti</span>` : `<strong>${SISTEMI[t.config.sistema].nome}</strong><span class="testo-s">${t.config.turni} turni da ${t.config.smazzate} smazzate (${E.durataTurnoMin(t.config)} minuti)</span>`}</div></div>
+        ${E.isClassifica(t) ? `<strong>Per classifica</strong><span class="testo-s">${t.config.turni} turni da ${E.durataTurnoMin(t.config)} minuti</span>` : E.isElim(t) ? `<strong>Eliminazione</strong><span class="testo-s">${E.turniEliminazione(t.order.length)} turni da ${E.durataTurnoMin(t.config)} minuti</span>` : `<strong>${SISTEMI[t.config.sistema].nome}</strong><span class="testo-s">${t.config.turni} turni da ${t.config.smazzate} smazzate (${E.durataTurnoMin(t.config)} minuti)</span>`}</div></div>
         <button class="btn primario blocco-w" data-azione="avvia" ${err.length ? 'disabled' : ''}>Avvia il torneo ${ICONE.freccia}</button>` })}
       <button class="btn blocco-w" data-azione="sblocca-coppie">Modifica le coppie</button>`;
   }
@@ -583,14 +627,14 @@ function vistaTurno() {
   const mia = miaCoppia();
   const mancanti = E.risultatiMancanti(r);
   const sm = t.config.smazzate;
-  const elim = E.isElim(t);
+  const elim = E.isTempo(t);
   const timer = r.timer;
   const adm = isAdmin();
   const tavoli = Object.entries(r.tables).sort((a, b) => a[0] - b[0]);
   const fatti = tavoli.length - mancanti;
   const stato = !timer || !timer.startedAt ? 'Da avviare' : timer.pausedAt ? 'In pausa' : 'In corso';
   const pannello = card({ testa: 'Pannello del turno', testaCls: 'nera', destra: `<span class="badge ${stato === 'In corso' ? 'rosso' : 'giallo'}" id="timer-stato">${stato}</span>`, corpo: `
-    <div class="riga spazio"><div class="colonna"><span class="etichetta blu-t">${elim ? 'Eliminazione' : SISTEMI[t.config.sistema].nome}</span><h2 class="titolo-m">Turno ${n} di ${t.config.turni}</h2></div>
+    <div class="riga spazio"><div class="colonna"><span class="etichetta blu-t">${nomeFormato(t)}</span><h2 class="titolo-m">Turno ${n} di ${t.config.turni}</h2></div>
       <span class="tile giallo" style="padding:8px 10px;text-align:center;flex:none;min-width:max-content"><span class="etichetta">${elim ? 'Minuti' : 'Smazzate'}</span><span class="val num" style="white-space:nowrap">${elim ? E.durataTurnoMin(t.config) : sm}</span></span></div>
     <div class="tiles">
       <div class="tile bianco" style="grid-column: span 2"><span class="etichetta">Tempo residuo</span><span class="timer num" id="timer-testo">${E.durataTurnoMin(t.config)}:00</span></div>
@@ -616,7 +660,12 @@ function vistaTurno() {
         <div class="vp-box"><div class="val num">${c ? `${c.vpA} - ${c.vpB}` : '-'}</div><div class="etichetta">V.P.</div></div></div>
         ${adm ? `<button class="btn ${c ? '' : 'giallo'} piccolo blocco-w" data-azione="apri-risultato" data-tav="${k}">${c ? `${ICONE.matita} Correggi risultato` : `${ICONE.piu} Inserisci risultato`}</button>` : ''}</div></section>`;
   }).join('');
-  const riposi = Object.entries(r.byes).map(([id, motivo]) => card({ testa: 'A riposo', testaCls: 'blu', cls: mia === id ? 'mia' : '', corpo: `
+  const fermi = Object.keys(r.fermi || {}).map((id) => card({ testa: 'Posto già deciso', testaCls: 'blu', cls: mia === id ? 'mia' : '', corpo: `
+    <div class="riga"><span class="mini-omino" style="width:52px;height:52px;background:var(--giallo)">${ICONE.luna}</span><div class="colonna"><strong>${nomeCoppia(id)}</strong>${sottoNomi(id, 'span')}
+    <span class="testo-s muto">Il suo posto in classifica è già deciso: questo turno non gioca.</span></div></div>` })).join('');
+  const riposi = E.isClassifica(t) ? Object.keys(r.byes).map((id) => card({ testa: 'A riposo', testaCls: 'blu', cls: mia === id ? 'mia' : '', corpo: `
+    <div class="riga"><span class="mini-omino" style="width:52px;height:52px;background:var(--giallo)">${ICONE.luna}</span><div class="colonna"><strong>${nomeCoppia(id)}</strong>${sottoNomi(id, 'span')}
+    <span class="testo-s muto">Coppie dispari: questo turno riposa. Ogni coppia riposa al massimo una volta e in classifica conta la media a partita, quindi non perde posizioni.</span></div></div>` })).join('') + fermi : fermi + Object.entries(r.byes).map(([id, motivo]) => card({ testa: 'A riposo', testaCls: 'blu', cls: mia === id ? 'mia' : '', corpo: `
     <div class="riga"><span class="mini-omino" style="width:52px;height:52px;background:var(--giallo)">${ICONE.luna}</span><div class="colonna"><strong>${nomeCoppia(id)}</strong>${sottoNomi(id, 'span')}
     <span class="testo-s muto">${motivo === 'ritiro' ? 'L\'avversaria si è ritirata. ' : ''}Riceve ${RIPOSO[sm].vp} V.P. e ${RIPOSO[sm].mp} M.P.</span></div></div>` })).join('');
   return `${pannello}${comandi}
@@ -630,7 +679,7 @@ function vistaTurno() {
 // Tavolo del torneo a eliminazione: fase, coppie, punti e chi va avanti.
 function tavoloElim(t, n, k, tb, res, miaQui, adm) {
   const w = E.vincitore(res);
-  const fase = E.etichettaTavolo(t, n, k);
+  const fase = E.etichettaTavolo(t, n, k) || 'Tavolo';
   const lato = (id, l) => `<div class="elim-lato ${w === l ? 'vince' : w ? 'perde' : ''}"><span class="cresce"><span class="nome-c">${nomeCoppia(id)}</span>${sottoNomi(id, 'div')}</span>
     <span class="punti num">${res ? fmtN(res[l]) : '-'}</span></div>`;
   return `<section class="card ${miaQui ? 'mia' : ''}"><div class="testa ${res ? 'verde' : 'gialla'}"><span class="riga"><span class="numtav num">${String(k).padStart(2, '0')}</span><span class="etichetta">${esc(fase)}${miaQui ? ' - il tuo' : ''}</span></span>
@@ -706,6 +755,7 @@ function tabellaClassifica(cl) {
 function vistaClassifica() {
   const t = S.data;
   if (E.isElim(t)) return vistaClassificaElim(t);
+  if (E.isClassifica(t)) return vistaClassificaTurni(t);
   const chiusi = E.turniChiusi(t);
   if (!chiusi.length) return card({ testa: 'Classifica', testaCls: 'gialla', corpo: `<div class="riga"><span class="mini-omino">${OMINO}</span><p>La classifica compare dopo la chiusura del primo turno.</p></div>` });
   const ult = chiusi[chiusi.length - 1];
@@ -719,17 +769,39 @@ function vistaClassifica() {
     <p class="muto testo-s">Ordine: V.P., poi M.P. A parità di entrambi: scontro diretto, partita vinta con il punteggio più alto, partita persa con il punteggio più favorevole, sorteggio. G = partite giocate, R = riposi.</p>`;
 }
 
+function tabellaTurni(cl, fine, perVinte) {
+  const mia = miaCoppia();
+  const riposi = cl.some((r) => r.riposi);
+  return `<table class="classifica num"><thead><tr><th style="text-align:center">#</th><th>Coppia</th><th>V-P</th><th>${riposi ? 'Media' : 'Punti'}</th></tr></thead><tbody>
+    ${cl.map((r) => `<tr class="${fine && r.pos === 1 ? 'primo' : ''} ${mia === r.id ? 'mia' : ''}">
+      <td class="pos">${r.pos}</td>
+      <td><strong>${nomeCoppia(r.id)}</strong>${sottoNomi(r.id)}${r.riposi ? `<small>Ha riposato ${r.riposi === 1 ? 'un turno' : `${r.riposi} turni`}</small>` : ''}</td>
+      <td class="${perVinte ? 'vp' : ''}">${r.vinte}-${r.perse}</td><td class="${perVinte ? '' : 'vp'}">${fmtN(Math.round(riposi ? r.media : r.fatti))}${riposi ? `<small>${fmtN(r.fatti)} in tutto</small>` : ''}</td></tr>`).join('')}
+    </tbody></table>`;
+}
+
+function vistaClassificaTurni(t) {
+  const chiusi = E.turniChiusi(t);
+  if (!chiusi.length) return card({ testa: 'Classifica', testaCls: 'gialla', corpo: `<div class="riga"><span class="mini-omino">${OMINO}</span><p>La classifica compare dopo la chiusura del primo turno.</p></div>` });
+  const cl = E.classificaPerTurni(t);
+  const fine = t.status === 'finished';
+  const perVinte = t.config.criterio !== 'punti';
+  return `<div class="sezione"><h2>Classifica</h2><span class="badge ${fine ? 'giallo' : 'chiaro'}">${fine ? 'Finale' : `Dopo il turno ${chiusi[chiusi.length - 1]}`}</span></div>
+    ${tabellaTurni(cl, fine, perVinte)}
+    <p class="muto testo-s">${perVinte ? 'Ordine: partite vinte, poi punti a partita.' : 'Ordine: punti a partita, poi partite vinte.'} V-P = partite vinte e perse.${cl.some((r) => r.riposi) ? ' Con coppie dispari conta la media a partita, così chi ha riposato non è penalizzato.' : ''}${fine ? '' : ' Il turno dopo si sfidano le coppie vicine in classifica.'}</p>`;
+}
+
 // ---------- Finale ----------
 function vistaFinale() {
-  const elim = E.isElim(S.data);
-  const cl = elim ? E.classificaEliminazione(S.data) : E.classifica(S.data);
+  const elim = E.isTempo(S.data);
+  const cl = E.isClassifica(S.data) ? E.classificaPerTurni(S.data) : elim ? E.classificaEliminazione(S.data) : E.classifica(S.data);
   const podio = [cl[1], cl[0], cl[2]];
   const g = (r, cls, posto) => (r ? `<div class="gradino ${cls}"><span class="posto">${posto}</span><strong class="chi">${nomeCoppia(r.id)}</strong>${sottoNomi(r.id, 'span')}<span class="num">${elim ? `<strong>${fmtN(r.fatti)}</strong> punti` : `<strong>${r.vp}</strong> V.P.`}</span></div>` : '<div></div>');
   return `<section class="hero"><div class="arte"><div class="diag"></div><div class="rossa"></div>${OMINO}</div>
       <div class="testo"><span class="badge rosso" style="align-self:flex-start">Classifica finale</span><h2 class="titolo-m">Torneo<br><span class="rosso-t">concluso</span></h2><p class="testo-s">Podio, classifica finale e risultati di tutta la serata.</p></div>
       <div class="piede">${SEMI_PIEDE}</div><div class="angolo"></div></section>
     <div class="podio${podio[2] ? "" : " due"}">${g(podio[0], 'g2', '2°')}${g(podio[1], 'g1', '1°')}${g(podio[2], 'g3', '3°')}</div>
-    ${elim ? tabellaElim(cl, true) : tabellaClassifica(cl)}
+    ${E.isClassifica(S.data) ? tabellaTurni(cl, true, S.data.config.criterio !== 'punti') : elim ? tabellaElim(cl, true) : tabellaClassifica(cl)}
     <div class="griglia-2"><button class="btn giallo" data-azione="condividi-classifica">${ICONE.condividi} Condividi</button>
       <button class="btn" data-azione="esporta">${ICONE.scarica} Esporta</button></div>`;
 }
@@ -745,15 +817,15 @@ function vistaStorico() {
   const sm = t.config.smazzate;
   const turni = Object.values(t.rounds).sort((a, b) => b.n - a.n);
   const nomeMembro = (uid) => esc(S.members[uid]?.name || '');
-  const elim = E.isElim(t);
-  return hero + seg + (turni.length ? turni.map((r) => card({ testa: `Turno ${r.n} - ${elim ? 'Eliminazione' : SISTEMI[t.config.sistema].nome}`, testaCls: r.closed ? '' : 'rossa',
+  const elim = E.isTempo(t);
+  return hero + seg + (turni.length ? turni.map((r) => card({ testa: `Turno ${r.n} - ${nomeFormato(t)}`, testaCls: r.closed ? '' : 'rossa',
     destra: `<span class="badge ${r.closed ? 'chiaro' : 'giallo'}">${r.closed ? 'Chiuso' : 'In corso'}</span>`, corpo: `
     ${Object.entries(r.tables).sort((a, b) => a[0] - b[0]).map(([k, tb]) => {
       const res = r.results[k];
       if (elim) {
         const w = E.vincitore(res);
         const mani = res && res.mani ? res.mani.a.map((x, i) => `${fmtN(x)}-${fmtN(res.mani.b[i])}`).join(', ') : '';
-        return `<div style="border-top:2px solid var(--crema-2);padding-top:12px" class="colonna"><span class="etichetta">Tavolo ${k} - ${esc(E.etichettaTavolo(t, r.n, k))}</span>
+        return `<div style="border-top:2px solid var(--crema-2);padding-top:12px" class="colonna"><span class="etichetta">Tavolo ${k}${E.isElim(t) ? ` - ${esc(E.etichettaTavolo(t, r.n, k))}` : ''}</span>
           <div class="chi" style="font-weight:700">${nomeCoppia(tb.a)} <span class="vs">VS</span> ${nomeCoppia(tb.b)}</div>
           <div class="nomi num muto testo-s">${res ? `Punti ${fmtN(res.a)} - ${fmtN(res.b)}${mani ? ` (partite: ${mani})` : ''}<br>Vince ${nomeCoppia(w === 'a' ? tb.a : tb.b)}${res.a === res.b ? ' alla mano di spareggio' : ''}` : 'Risultato non ancora inserito'}${res && res.by ? `<br>Inserito da ${nomeMembro(res.by)}` : ''}</div></div>`;
       }
@@ -762,7 +834,8 @@ function vistaStorico() {
         <div class="nomi num">Tavolo ${k}${c ? ` - punti ${fmtN(res.a)} - ${fmtN(res.b)} - M.P. ${fmt(c.mpA)}` : ''}${res && res.by ? `<br>Inserito da ${nomeMembro(res.by)}` : ''}</div></div>
         <div class="vp-box"><div class="val num">${c ? `${c.vpA} - ${c.vpB}` : '-'}</div><div class="etichetta">V.P.</div></div></div>`;
     }).join('')}
-    ${Object.entries(r.byes).map(([id, m]) => `<p class="testo-s"><span class="badge blu">Riposo</span> ${nomeCoppia(id)} (${m === 'ritiro' ? 'avversaria ritirata' : 'coppie dispari'}): ${RIPOSO[sm].vp} V.P. e ${RIPOSO[sm].mp} M.P.</p>`).join('')}
+    ${Object.entries(r.byes).map(([id, m]) => `<p class="testo-s"><span class="badge blu">Riposo</span> ${nomeCoppia(id)} (${m === 'ritiro' ? 'avversaria ritirata' : 'coppie dispari'})${elim ? '' : `: ${RIPOSO[sm].vp} V.P. e ${RIPOSO[sm].mp} M.P.`}</p>`).join('')}
+    ${Object.keys(r.fermi || {}).map((id) => `<p class="testo-s"><span class="badge blu">Non gioca</span> ${nomeCoppia(id)}: posto già deciso.</p>`).join('')}
     ${Object.values(t.pairs).filter((p) => p.ritiroDalTurno === r.n).map((p) => `<p class="testo-s"><span class="badge rosso">Ritiro</span> ${nomeCoppia(p.id)} non gioca dal turno ${r.n}.</p>`).join('')}
     ${Object.values(t.pairs).flatMap((p) => Object.values(p.sostituzioni || {}).filter((x) => x.turno === r.n).map((x) => `<p class="testo-s"><span class="badge giallo">Sostituzione</span> ${esc(x.esceNome)} lascia il posto a ${esc(x.entraNome)} (${nomeCoppia(p.id)}).</p>`)).join('')}` })).join('')
     : card({ cls: 'crema', corpo: '<p>Le partite compaiono qui dopo l\'avvio del torneo.</p>' }));
@@ -770,6 +843,12 @@ function vistaStorico() {
 
 function vistaRegolamento() {
   const c = S.data.config;
+  if (c.formato === 'classifica') return card({ testa: 'Questo torneo: per classifica', testaCls: 'rossa', corpo: `
+      <p style="margin:0"><strong>Al tavolo</strong> si gioca per ${E.durataTurnoMin(c)} minuti. Allo scadere non si inizia una nuova partita: si finisce quella in corso. Si sommano i punti di tutte le partite giocate al tavolo.</p>
+      <p style="margin:0"><strong>Turni:</strong> ${c.turni}. Il primo è a sorte. Dal secondo si sfidano le coppie vicine in classifica (1ª contro 2ª, 3ª contro 4ª, ...), senza mai rigiocare con la stessa coppia.</p>
+      <p style="margin:0"><strong>Classifica:</strong> ${c.criterio !== 'punti' ? 'conta chi vince più partite; a parità, chi fa più punti a partita.' : 'conta chi fa più punti a partita; a parità, chi vince più partite.'}</p>
+      <p style="margin:0"><strong>Coppie dispari:</strong> a ogni turno riposa una coppia, sempre diversa. Per questo conta la media a partita, non il totale.</p>
+      <p class="muto testo-s" style="margin:0">Formato della serata tra amici, non del regolamento FIBur.</p>` });
   if (c.formato === 'eliminazione') return card({ testa: 'Questo torneo: eliminazione', testaCls: 'rossa', corpo: `
       <p style="margin:0"><strong>Al tavolo</strong> si gioca per ${E.durataTurnoMin(c)} minuti. Allo scadere non si inizia una nuova partita: si finisce quella in corso. Si sommano i punti di tutte le partite giocate e vince la coppia che ne ha fatti di più.</p>
       <p style="margin:0"><strong>Pari punti:</strong> si gioca una mano di spareggio e chi la vince passa.</p>
@@ -856,7 +935,7 @@ function vistaAltro() {
           <div class="griglia-2"><button class="btn piccolo" data-azione="apri-rinomina" data-pid="${pid}">${ICONE.matita} Rinomina</button>
           ${attiva ? `<button class="btn piccolo giallo" data-azione="apri-sostituisci" data-id="${id}" data-pid="${pid}">${ICONE.utenti} Sostituisci</button>` : '<span></span>'}</div></div>`).join('')}
         <div class="griglia-2"><button class="btn piccolo" data-azione="apri-soprannome" data-id="${id}">${p.nick ? 'Soprannome' : 'Dai un soprannome'}</button>
-        ${attiva && !E.isElim(t) ? `<button class="btn piccolo primario" data-azione="apri-ritiro" data-id="${id}">Ritira la coppia</button>` : '<span></span>'}</div>
+        ${attiva && !E.isTempo(t) ? `<button class="btn piccolo primario" data-azione="apri-ritiro" data-id="${id}">Ritira la coppia</button>` : '<span></span>'}</div>
       </div></section>`;
     }).join('')}</div>
     <p class="muto testo-s">Sostituzione: secondo il codice di gara è ammessa una sola volta per coppia, ed è consentito solo il ritorno del giocatore titolare. Ritiro: i risultati giocati restano validi, chi doveva incontrare la coppia riceve il riposo.</p>` : ''}
@@ -911,7 +990,7 @@ function renderFoglio() {
     c = `<h2 class="titolo">Entra con codice</h2>
       <div class="campo"><label for="entra-codice">Codice invito</label><input id="entra-codice" class="input grande" maxlength="7" placeholder="SB-XXXX" autocapitalize="characters" autocomplete="off" value="${esc(f.codice || '')}"></div>
       <button class="btn primario blocco-w" data-azione="entra">Entra ${ICONE.freccia}</button>`;
-  } else if (f.tipo === 'risultato' && E.isElim(S.data)) {
+  } else if (f.tipo === 'risultato' && E.isTempo(S.data)) {
     const r = S.data.rounds[f.turno];
     const tb = r.tables[f.tav];
     if (!f.mani) {
@@ -1028,7 +1107,7 @@ function aggiornaAnteprima() {
   if (!el) return;
   const f = S.sheet;
   const tb = S.data.rounds[f.turno].tables[f.tav];
-  if (E.isElim(S.data) && f.mani) return anteprimaElim(el, f, tb);
+  if (E.isTempo(S.data) && f.mani) return anteprimaElim(el, f, tb);
   const a = leggiNumero(document.getElementById('ris-a').value);
   const b = leggiNumero(document.getElementById('ris-b').value);
   if (a === null || b === null || Number.isNaN(a) || Number.isNaN(b)) { el.innerHTML = '<p>Inserisci i punti delle due coppie per vedere M.P. e V.P.</p>'; return; }
@@ -1190,7 +1269,7 @@ const azioni = {
 
   cfg(el) {
     const k = el.dataset.k; let v = el.dataset.v;
-    if (k !== 'sistema' && k !== 'formato') v = Number(v);
+    if (k !== 'sistema' && k !== 'formato' && k !== 'criterio') v = Number(v);
     const t = { ...S.data, config: { ...S.data.config, [k]: v } };
     salva(t);
   },
@@ -1209,7 +1288,9 @@ const azioni = {
     salva({ ...S.data, config: { ...S.data.config, minuti: m } });
   },
   turni(el) {
-    const n = Math.max(1, Math.min(20, S.data.config.turni + Number(el.dataset.d)));
+    const nc = nCoppiePreviste();
+    const lim = S.data.config.formato === 'classifica' && nc >= 2 ? E.maxTurniClassifica(nc) : 20;
+    const n = Math.max(1, Math.min(lim, S.data.config.turni + Number(el.dataset.d)));
     salva({ ...S.data, config: { ...S.data.config, turni: n } });
   },
 
@@ -1318,7 +1399,7 @@ const azioni = {
   spareggio(el) { S.sheet.spareggio = el.dataset.v; aggiornaAnteprima(); },
   'salva-risultato'() {
     const f = S.sheet;
-    if (E.isElim(S.data) && f.mani) {
+    if (E.isTempo(S.data) && f.mani) {
       const r = S.data.rounds[f.turno];
       if (r.closed) return toast('Il turno è già chiuso.');
       const righe = f.mani.a.map((_, i) => [leggiNumero(f.mani.a[i]), leggiNumero(f.mani.b[i])])
@@ -1431,8 +1512,8 @@ const azioni = {
     if (navigator.share) { try { await navigator.share({ title: 'Sorelle Burraco', text: testo, url: link }); } catch (e) { /* annullato */ } } else azioni['copia-codice']();
   },
   async 'condividi-classifica'() {
-    const elim = E.isElim(S.data);
-    const cl = elim ? E.classificaEliminazione(S.data) : E.classifica(S.data);
+    const elim = E.isTempo(S.data);
+    const cl = E.isClassifica(S.data) ? E.classificaPerTurni(S.data) : elim ? E.classificaEliminazione(S.data) : E.classifica(S.data);
     const testo = `${S.meta.name} - classifica finale\n` + cl.map((r) => (elim ? `${r.pos}. ${testoCoppia(r.id)} - ${r.vinte} vinte, ${fmtN(r.fatti)} punti` : `${r.pos}. ${testoCoppia(r.id)} ${r.vp} V.P., ${fmt(r.mp)} M.P.`)).join('\n');
     if (navigator.share) { try { await navigator.share({ title: S.meta.name, text: testo }); } catch (e) { /* annullato */ } }
     else { try { await navigator.clipboard.writeText(testo); toast('Classifica copiata.'); } catch (e) { toast('Impossibile condividere da questo browser.'); } }
@@ -1636,7 +1717,7 @@ let siglaAudio = null;
 function siglaAttiva() { try { return localStorage.getItem('sb-sigla') !== 'off'; } catch (e) { return true; } }
 function suonaSigla() {
   if (!siglaAttiva()) return;
-  siglaAudio = siglaAudio || new Audio('audio/sigla.mp3?v=27');
+  siglaAudio = siglaAudio || new Audio('audio/sigla.mp3?v=28');
   siglaAudio.volume = 0.9;
   try { siglaAudio.currentTime = 0; } catch (e) { /* non ancora caricata */ }
   siglaAudio.play().catch(() => { /* il telefono non l'ha permesso: niente musica */ });

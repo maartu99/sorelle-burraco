@@ -89,7 +89,13 @@ test('coppie dispari bloccate, 2, 4 e 6 coppie funzionano', () => {
     assert.equal(t.config.turni, turni, `${n} coppie`);
     t = gioca(t);
     assert.equal(t.status, 'finished');
-    for (const r of Object.values(t.rounds)) assert.equal(Object.keys(r.tables).length, n / 2, `${n} coppie, turno ${r.n}`);
+    for (const r of Object.values(t.rounds)) {
+      // Con 6 coppie all'ultimo turno le due coppie in fondo hanno già il posto deciso e non giocano.
+      const ferme = Object.keys(r.fermi || {}).length;
+      assert.equal(Object.keys(r.tables).length * 2 + ferme, n, `${n} coppie, turno ${r.n}`);
+      if (n === 6 && r.n === 3) assert.equal(ferme, 2);
+      else assert.equal(ferme, 0);
+    }
     assert.equal(new Set(E.classificaEliminazione(t).map((r) => r.id)).size, n);
   }
 });
@@ -118,4 +124,25 @@ test('risultati letti da Firebase (liste diventate oggetti) restano utilizzabili
   const m = daFirebase.rounds[1].results[1].mani;
   assert.ok(Array.isArray(m.a) && Array.isArray(m.b));
   assert.deepEqual(m.a, [550, 450]);
+});
+
+test('il ripescaggio non cambia dopo: si decide con i punti di quel turno', () => {
+  for (let seed = 1; seed <= 200; seed++) {
+    let t = E.avviaTorneo(torneo(6, seed));
+    let x = seed;
+    const r01 = () => { x = (x * 9301 + 49297) % 233280; return x / 233280; };
+    const prima = [];
+    while (t.status === 'running') {
+      const n = E.turnoCorrente(t); const r = t.rounds[n]; const results = {};
+      for (const k of Object.keys(r.tables)) results[k] = { a: Math.round(r01() * 3000), b: Math.round(r01() * 3000) + 1 };
+      t = E.chiudiTurno({ ...t, rounds: { ...t.rounds, [n]: { ...r, results } } });
+      if (n === 1) prima.push(JSON.stringify(E.gruppiEliminazione(t, 1).ripescate));
+    }
+    assert.equal(JSON.stringify(E.gruppiEliminazione(t, 1).ripescate), prima[0], 'seed ' + seed);
+    // chi ha perso il primo turno senza ripescaggio non finisce mai sopra chi l'ha vinto
+    const cl = E.classificaEliminazione(t);
+    const ultimaV = Math.max(...cl.map((r, i) => (r.gruppo[0] === 'V' ? i : -1)));
+    const primaP = cl.findIndex((r) => r.gruppo[0] === 'P');
+    assert.ok(primaP > ultimaV, 'seed ' + seed);
+  }
 });

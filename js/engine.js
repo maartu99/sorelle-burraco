@@ -64,7 +64,7 @@ export function calcolaPartita(puntiA, puntiB, smazzate) {
 }
 
 export function durataTurnoMin(config) {
-  if (config.formato === 'eliminazione') return config.minuti || 45;
+  if (config.formato === 'eliminazione' || config.formato === 'classifica') return config.minuti || 45;
   return TEMPI[config.smazzate] - (config.riduzione || 0);
 }
 
@@ -74,7 +74,7 @@ export function nuovoTorneo() {
   return {
     status: 'setup',
     config: {
-      formato: 'punti', minuti: 45,
+      formato: 'punti', minuti: 45, criterio: 'vinte',
       smazzate: 4, turni: 4, sistema: 'danese_mod', riduzione: 0,
       data: '', inizio: '21:00', spiegazione: 15, cambio: 5, premiazione: 10,
     },
@@ -383,6 +383,7 @@ function accoppiaInOrdine(lista, vietati) {
 // Restituisce { tables: {1:{a,b}}, byes: {id: motivo}, avvisi: [] }
 export function generaTurno(t, turno) {
   if (isElim(t)) return generaTurnoEliminazione(t, turno);
+  if (isClassifica(t)) return generaTurnoClassifica(t, turno);
   const sistema = t.config.sistema;
   const avvisi = [];
   const tables = {};
@@ -488,6 +489,12 @@ export function verificaAvvio(t) {
     if (n % 2 === 1) errori.push('Per l\'eliminazione serve un numero pari di coppie.');
     return errori;
   }
+  if (isClassifica(t)) {
+    const max = maxTurniClassifica(n);
+    if (t.config.turni < 1) errori.push('Serve almeno un turno.');
+    if (n >= 2 && t.config.turni > max) errori.push(`Con ${n} coppie si possono fare al massimo ${max} turni senza che due coppie si incontrino di nuovo.`);
+    return errori;
+  }
   const max = maxTurni(t.config.sistema, n);
   if (t.config.turni < 1) errori.push('Serve almeno un turno.');
   if (t.config.turni > max) errori.push(`Con ${n} coppie e il sistema ${SISTEMI[t.config.sistema].nome} si possono fare al massimo ${max} turni.`);
@@ -539,13 +546,13 @@ export function chiudiTurno(t) {
   let next = { ...t, rounds };
   if (n >= t.config.turni) return { ...next, status: 'finished' };
   const g = generaTurno(next, n + 1);
-  rounds[n + 1] = { n: n + 1, tables: g.tables, byes: g.byes, results: {}, closed: false, avvisi: g.avvisi };
+  rounds[n + 1] = { n: n + 1, tables: g.tables, byes: g.byes, results: {}, closed: false, avvisi: g.avvisi, ...(g.fermi && Object.keys(g.fermi).length ? { fermi: g.fermi } : {}) };
   return next;
 }
 
 // Ritiro di una coppia a torneo iniziato: non gioca più dal turno indicato.
 export function ritiraCoppia(t, id) {
-  if (isElim(t)) throw new Error('Nel torneo a eliminazione non si può ritirare una coppia: si può sostituire un giocatore con una riserva.');
+  if (isElim(t) || isClassifica(t)) throw new Error('In questo formato non si può ritirare una coppia: si può sostituire un giocatore con una riserva.');
   const n = turnoCorrente(t);
   const r = t.rounds[n];
   const pairs = { ...t.pairs, [id]: { ...t.pairs[id], ritiroDalTurno: r && !r.closed ? n : n + 1 } };
@@ -604,6 +611,9 @@ export function tempoResiduoMs(timer, now) {
 // subito sotto la coppia con più punti fatti in tutto il torneo.
 
 export const isElim = (t) => t && t.config && t.config.formato === 'eliminazione';
+export const isClassifica = (t) => t && t.config && t.config.formato === 'classifica';
+// Formati a tempo, con i punti segnati partita per partita al tavolo.
+export const isTempo = (t) => isElim(t) || isClassifica(t);
 
 export function turniEliminazione(n) {
   return n < 2 ? 0 : Math.ceil(Math.log2(n));
@@ -671,13 +681,21 @@ export function gruppiEliminazione(t, finoAlTurno) {
     // Ripescaggio: un gruppo dispari prende la migliore del gruppo subito sotto.
     // Dopo l'ultimo turno non serve: i gruppi danno solo le posizioni finali.
     const keys = ordinaGruppi([...nuovo.keys()]);
+    // Coppie sole nel loro gruppo, appena giocate tra loro: il posto è già deciso.
+    // Restano ferme solo se sono al massimo 2 (es. 6 coppie); se fossero di più si rigioca.
+    let singole = 0;
+    for (let i = 0; i < keys.length - 1; i++) if (nuovo.get(keys[i]).length === 1 && nuovo.get(keys[i + 1]).length === 1) { singole += 2; i++; }
+    const fermaDecise = singole > 0 && singole <= 2;
     const altroTurno = r.n < (t.config.turni || 0);
     for (let i = 0; altroTurno && i < keys.length - 1; i++) {
       const g = nuovo.get(keys[i]);
       if (g.length % 2 === 0) continue;
       const sotto = nuovo.get(keys[i + 1]);
       if (!sotto.length) continue;
-      const best = migliori(sotto, st, t.seed)[0];
+      // Due coppie sole che si sono appena giocate un posto: il posto è deciso, non si rigioca.
+      if (fermaDecise && g.length === 1 && sotto.length === 1) continue;
+      // Il ripescaggio si decide con i punti di quel momento: i turni dopo non lo cambiano.
+      const best = migliori(sotto, statisticheElim(t, r.n), t.seed)[0];
       sotto.splice(sotto.indexOf(best), 1);
       g.push(best);
       ripescate[best] = r.n + 1;
@@ -704,6 +722,7 @@ function accoppiaPiega(lista, giocate) {
 
 function generaTurnoEliminazione(t, turno) {
   const tables = {};
+  const fermi = {};
   const avvisi = [];
   let coppie = [];
   if (turno === 1) {
@@ -714,13 +733,15 @@ function generaTurnoEliminazione(t, turno) {
     for (const r of Object.values(t.rounds)) for (const tb of Object.values(r.tables)) { giocate.add(`${tb.a}|${tb.b}`); giocate.add(`${tb.b}|${tb.a}`); }
     const { gruppi } = gruppiEliminazione(t, turno - 1);
     for (const [k, ids] of gruppi) {
+      // Una coppia sola nel suo gruppo ha già il suo posto finale: non gioca più.
+      if (ids.length === 1) { fermi[ids[0]] = k; continue; }
       let acc = accoppiaPiega(ids, giocate);
       if (!acc) { acc = accoppiaPiega(ids, null); avvisi.push('Due coppie si incontrano di nuovo: non c\'era altro modo.'); }
       coppie.push(...acc.map(([a, b]) => [a, b, k]));
     }
   }
   coppie.forEach(([a, b, g], i) => { tables[i + 1] = { a, b, g }; });
-  return { tables, byes: {}, avvisi };
+  return { tables, byes: {}, avvisi, fermi };
 }
 
 // Classifica del torneo a eliminazione: posizione nel tabellone, poi punti fatti.
@@ -799,4 +820,116 @@ export function tabellone(t) {
     sezioni.push({ titolo: `${da}°-${a}° posto`, da, a, blocchi });
   }
   return { primo: turni[0] ? partite(turni[0]) : [], sezioni, R };
+}
+
+
+// ---------- Formato "per classifica" ----------
+// Tutti giocano ogni turno (con coppie dispari una sola riposa, sempre diversa). Primo turno a
+// sorte, poi si gioca per classifica: 1ª contro 2ª, 3ª contro 4ª, ... senza mai rigiocare con la
+// stessa coppia. Classifica a scelta: per punti (media punti a partita) o per partite vinte.
+// Si usa la media a partita, non il totale, così chi ha riposato non è penalizzato:
+// senza riposi la media dà lo stesso ordine del totale.
+
+export function maxTurniClassifica(n) {
+  if (n < 2) return 0;
+  if (n === 2) return 20; // sfida: sempre le stesse due coppie
+  return n % 2 ? n : n - 1;
+}
+
+export function classificaPerTurni(t, finoAlTurno) {
+  const st = statisticheElim(t, finoAlTurno);
+  const riposi = {};
+  for (const r of turniChiusiFino(t, finoAlTurno)) for (const id of Object.keys(r.byes || {})) riposi[id] = (riposi[id] || 0) + 1;
+  const righe = t.order.map((id) => {
+    const r = st[id];
+    const giocate = r.vinte + r.perse;
+    return { ...r, giocate, riposi: riposi[id] || 0, media: giocate ? r.fatti / giocate : 0, quota: giocate ? r.vinte / giocate : 0, diff: r.fatti - r.subiti };
+  });
+  const perVinte = t.config.criterio !== 'punti';
+  const h = (id) => hashStr(`${t.seed}:${id}`);
+  righe.sort((x, y) => (perVinte ? (y.quota - x.quota) || (y.media - x.media) : (y.media - x.media) || (y.quota - x.quota))
+    || (y.diff - x.diff) || (h(y.id) - h(x.id)));
+  return righe.map((r, i) => ({ ...r, pos: i + 1 }));
+}
+
+// Accoppiamenti in ordine di classifica: ognuna con la più vicina che non ha ancora incontrato.
+// Genera le soluzioni dalla più "vicina" in giù, così si può scartare quella che porterebbe
+// a una rivincita nei turni successivi.
+function* accoppiamentiVicini(lista, giocate) {
+  if (!lista.length) { yield []; return; }
+  const [primo, ...resto] = lista;
+  for (let i = 0; i < resto.length; i++) {
+    if (giocate && giocate.has(`${primo}|${resto[i]}`)) continue;
+    for (const sotto of accoppiamentiVicini(resto.filter((_, k) => k !== i), giocate)) yield [[primo, resto[i]], ...sotto];
+  }
+}
+
+// C'è un modo di giocare i turni che restano senza rivincite (e con al massimo un riposo a testa)?
+function turniPossibili(ids, giocate, riposati, restanti, budget) {
+  if (restanti <= 0) return true;
+  if (budget.n-- <= 0) return true; // ricerca troppo lunga: si accetta
+  const candidati = ids.length % 2 ? ids.filter((id) => !riposati.has(id)) : [null];
+  for (const bye of candidati) {
+    if (ids.length % 2 && bye == null) continue;
+    const gioca = bye ? ids.filter((id) => id !== bye) : ids;
+    for (const acc of accoppiamentiVicini(gioca, giocate)) {
+      const g2 = new Set(giocate);
+      for (const [a, b] of acc) { g2.add(`${a}|${b}`); g2.add(`${b}|${a}`); }
+      const r2 = bye ? new Set([...riposati, bye]) : riposati;
+      if (turniPossibili(ids, g2, r2, restanti - 1, budget)) return true;
+      if (budget.n <= 0) return true;
+    }
+  }
+  return false;
+}
+
+function generaTurnoClassifica(t, turno) {
+  const avvisi = [];
+  const ord = turno === 1 ? mescola(t.order, rng(t.seed)) : classificaPerTurni(t, turno - 1).map((r) => r.id);
+  const giocate = new Set();
+  const riposi = {};
+  for (const r of Object.values(t.rounds)) {
+    if (r.n >= turno) continue;
+    for (const tb of Object.values(r.tables)) { giocate.add(`${tb.a}|${tb.b}`); giocate.add(`${tb.b}|${tb.a}`); }
+    for (const id of Object.keys(r.byes || {})) riposi[id] = (riposi[id] || 0) + 1;
+  }
+  const restanti = (t.config.turni || turno) - turno;
+  // Con coppie dispari riposa la più in basso in classifica tra chi ha riposato meno volte.
+  let byeCandidati = [null];
+  if (ord.length % 2 === 1) {
+    const minimo = Math.min(...ord.map((id) => riposi[id] || 0));
+    byeCandidati = ord.slice().reverse().filter((id) => (riposi[id] || 0) === minimo);
+  }
+  const budget = { n: 20000 };
+  let scelta = null;
+  let ripiego = null;
+  for (const bye of byeCandidati) {
+    const gioca = bye ? ord.filter((id) => id !== bye) : ord;
+    for (const acc of accoppiamentiVicini(gioca, ord.length > 2 ? giocate : null)) {
+      if (!ripiego) ripiego = { bye, acc };
+      const g2 = new Set(giocate);
+      for (const [a, b] of acc) { g2.add(`${a}|${b}`); g2.add(`${b}|${a}`); }
+      const riposati = new Set(Object.keys(riposi));
+      if (bye) riposati.add(bye);
+      if (ord.length <= 2 || turniPossibili(ord, g2, riposati, restanti, budget)) { scelta = { bye, acc }; break; }
+      if (budget.n <= 0) { scelta = { bye, acc }; break; }
+    }
+    if (scelta) break;
+  }
+  if (!scelta) scelta = ripiego;
+  if (!scelta) {
+    const bye = byeCandidati[0];
+    const gioca = bye ? ord.filter((id) => id !== bye) : ord;
+    scelta = { bye, acc: accoppamentoQualsiasi(gioca) };
+    avvisi.push('Due coppie si incontrano di nuovo: non c\'era altro modo.');
+  }
+  const tables = {};
+  scelta.acc.forEach(([a, b], i) => { tables[i + 1] = { a, b }; });
+  return { tables, byes: scelta.bye ? { [scelta.bye]: 'dispari' } : {}, avvisi };
+}
+
+function accoppamentoQualsiasi(ids) {
+  const out = [];
+  for (let i = 0; i + 1 < ids.length; i += 2) out.push([ids[i], ids[i + 1]]);
+  return out;
 }
