@@ -146,3 +146,29 @@ test('il ripescaggio non cambia dopo: si decide con i punti di quel turno', () =
     assert.ok(primaP > ultimaV, 'seed ' + seed);
   }
 });
+
+test('6 coppie: dopo il turno 2 la 5ª e la 6ª possono rigiocare, conta la somma delle due partite', () => {
+  for (const rivincita of [false, true]) {
+    let t = E.avviaTorneo(torneo(6, 11));
+    const gioca1 = (tt, f) => { const n = E.turnoCorrente(tt); const r = tt.rounds[n]; const results = {}; for (const [k, tb] of Object.entries(r.tables)) results[k] = f(tb, n); return { ...tt, rounds: { ...tt.rounds, [n]: { ...r, results } } }; };
+    t = E.chiudiTurno(gioca1(t, () => ({ a: 2000, b: 1000 })));
+    t = gioca1(t, (tb, n) => ({ a: 1500, b: 500 }));
+    const ferme = E.fermiProssimoTurno(t);
+    assert.equal(ferme.length, 2);
+    t = E.chiudiTurno(t, { rivincita });
+    const r3 = t.rounds[3];
+    if (!rivincita) { assert.equal(Object.keys(r3.tables).length, 2); assert.equal(Object.keys(r3.fermi).length, 2); }
+    else {
+      assert.equal(Object.keys(r3.tables).length, 3);
+      const k = Object.keys(r3.tables).find((x) => r3.tables[x].rivincita);
+      assert.match(E.etichettaTavolo(t, 3, k), /5° e 6° posto/);
+      // chi ha perso il turno 2 per 1000 punti vince la rivincita per 1500: la somma lo porta 5°
+      const tb = r3.tables[k];
+      t = gioca1(t, (x) => (x.rivincita ? { a: 0, b: 1500 } : { a: 900, b: 800 }));
+      t = E.chiudiTurno(t);
+      const cl = E.classificaEliminazione(t);
+      assert.equal(cl[4].id, tb.b); assert.equal(cl[5].id, tb.a);
+    }
+    assert.equal(t.status === 'finished' || t.status === 'running', true);
+  }
+});

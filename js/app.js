@@ -1,7 +1,7 @@
-import * as E from './engine.js?v=28';
-import { TEMPI, SISTEMI, TABELLE_VP, RIPOSO, CRITERI_PARITA, FONTI, RIDUZIONE_MAX, SMAZZATE_AMMESSE } from './regolamento.js?v=28';
-import { creaStore, chiaveEmail, emailValida } from './store.js?v=28';
-import { OMINO, MARCHIO, ICONE, GOOGLE, SEMI } from './grafica.js?v=28';
+import * as E from './engine.js?v=29';
+import { TEMPI, SISTEMI, TABELLE_VP, RIPOSO, CRITERI_PARITA, FONTI, RIDUZIONE_MAX, SMAZZATE_AMMESSE } from './regolamento.js?v=29';
+import { creaStore, chiaveEmail, emailValida } from './store.js?v=29';
+import { OMINO, MARCHIO, ICONE, GOOGLE, SEMI } from './grafica.js?v=29';
 
 // ================= Stato =================
 const S = {
@@ -105,6 +105,20 @@ function nCoppiePreviste() {
 }
 
 // ================= Salvataggio =================
+async function chiudiTurnoOra(opz) {
+  try {
+    const t = E.chiudiTurno(S.data, opz);
+    await salva(t);
+    if (t.status === 'running') {
+      const n = E.turnoCorrente(t);
+      const fasi = [...new Set(Object.keys(t.rounds[n].tables).map((k) => E.etichettaTavolo(t, n, k)).filter(Boolean))];
+      toast(`Turno ${n} pronto${fasi.length && E.isElim(t) ? `: ${fasi.join(', ')}` : ''}.`);
+      vai(`#/t/${S.tid}/turno`);
+    }
+    window.scrollTo(0, 0);
+  } catch (e) { toast(e.message); }
+}
+
 async function salva(nuovo, metaPatch) {
   const prima = S.data;
   const dopo = E.normalizza(nuovo);
@@ -685,6 +699,7 @@ function tavoloElim(t, n, k, tb, res, miaQui, adm) {
   return `<section class="card ${miaQui ? 'mia' : ''}"><div class="testa ${res ? 'verde' : 'gialla'}"><span class="riga"><span class="numtav num">${String(k).padStart(2, '0')}</span><span class="etichetta">${esc(fase)}${miaQui ? ' - il tuo' : ''}</span></span>
       <span class="badge ${res ? 'blu' : 'giallo'}">${res ? 'Inserito' : 'In attesa'}</span></div>
     <div class="corpo">${lato(tb.a, 'a')}<span class="vs" style="align-self:flex-start">VS</span>${lato(tb.b, 'b')}
+      ${tb.rivincita ? '<p class="testo-s" style="margin:0">Rivincita: si sommano i punti di questa partita e di quella del turno prima tra le stesse due coppie.</p>' : ''}
       ${res && res.a === res.b ? `<p class="testo-s" style="margin:0">Pari punti: ${nomeCoppia(w === 'a' ? tb.a : tb.b)} ha vinto la mano di spareggio.</p>` : ''}
       ${adm ? `<button class="btn ${res ? '' : 'giallo'} piccolo blocco-w" data-azione="apri-risultato" data-tav="${k}">${res ? `${ICONE.matita} Correggi risultato` : `${ICONE.piu} Inserisci risultato`}</button>` : ''}</div></section>`;
 }
@@ -853,6 +868,7 @@ function vistaRegolamento() {
       <p style="margin:0"><strong>Al tavolo</strong> si gioca per ${E.durataTurnoMin(c)} minuti. Allo scadere non si inizia una nuova partita: si finisce quella in corso. Si sommano i punti di tutte le partite giocate e vince la coppia che ne ha fatti di più.</p>
       <p style="margin:0"><strong>Pari punti:</strong> si gioca una mano di spareggio e chi la vince passa.</p>
       <p style="margin:0"><strong>Tabellone:</strong> il primo turno è a sorte. Poi chi ha vinto gioca contro chi ha vinto e chi ha perso contro chi ha perso, fino alle finali: 1° e 2° posto tra chi vince le semifinali, 3° e 4° tra chi le perde, e così via per tutti i posti. Tutti giocano ogni turno.</p>
+      <p style="margin:0"><strong>Posto già deciso:</strong> se due coppie si sono appena giocate un posto e non hanno altre avversarie (per esempio il 5° e 6° con 6 coppie), all'ultimo turno possono fermarsi oppure fare un'altra partita: in quel caso conta la somma dei punti delle due partite tra loro.</p>
       <p style="margin:0"><strong>Ripescaggio:</strong> se in un gruppo le coppie sono dispari, entra la coppia del gruppo sotto con più punti fatti in tutto il torneo.</p>
       <p class="muto testo-s" style="margin:0">Formato della serata tra amici, non del regolamento FIBur.</p>` });
   const tab = TABELLE_VP[c.smazzate];
@@ -1053,6 +1069,14 @@ function renderFoglio() {
       <div class="separatore"><i></i><span class="etichetta">oppure</span><i class="g"></i></div>` : ''}
       <div class="campo"><label for="sost-nuovo">Entra una riserva nuova</label><input id="sost-nuovo" class="input" maxlength="40" placeholder="Nome e cognome" autocomplete="off"></div>
       <div class="griglia-2"><button class="btn" data-azione="chiudi-foglio">Annulla</button><button class="btn primario" data-azione="salva-sostituzione">Conferma</button></div>`;
+  } else if (f.tipo === 'rivincita') {
+    const [x, y] = f.ferme;
+    c = `<h2 class="titolo">Chiudere il turno ${f.n}?</h2>
+      <p style="margin:0"><strong>${nomeCoppia(x)}</strong> e <strong>${nomeCoppia(y)}</strong> hanno già deciso tra loro il loro posto in classifica.</p>
+      <p style="margin:0">Vogliono giocare un'altra partita? Se sì, si sommano i punti delle due partite tra loro: chi ne ha di più in totale prende il posto più alto. Se no, al prossimo turno non giocano e resta il risultato di questo turno.</p>
+      <button class="btn primario blocco-w" data-azione="chiudi-con-rivincita" data-v="1">Sì, giocano un'altra partita</button>
+      <button class="btn giallo blocco-w" data-azione="chiudi-con-rivincita" data-v="0">No, si fermano qui</button>
+      <button class="btn blocco-w" data-azione="chiudi-foglio">Annulla</button>`;
   } else if (f.tipo === 'conferma') {
     c = `<h2 class="titolo">${esc(f.titolo)}</h2><p>${esc(f.testo)}</p>
       ${f.casella ? `<label class="casella"><input type="checkbox" id="conferma-casella"> ${esc(f.casella)}</label>` : ''}
@@ -1425,6 +1449,10 @@ const azioni = {
   'apri-chiudi-turno'() {
     const n = E.turnoCorrente(S.data);
     const ultimo = n >= S.data.config.turni;
+    const ferme = ultimo ? [] : E.fermiProssimoTurno(S.data);
+    if (ferme.length === 2) {
+      return apriFoglio('rivincita', { n, ferme });
+    }
     apriFoglio('conferma', {
       titolo: ultimo ? 'Chiudere il torneo?' : `Chiudere il turno ${n}?`,
       testo: ultimo ? 'Dopo la chiusura la classifica diventa definitiva.' : 'Dopo la chiusura i risultati di questo turno non si possono più correggere e vengono generati gli abbinamenti del turno successivo.',
@@ -1439,24 +1467,17 @@ const azioni = {
   'apri-elimina'() {
     apriFoglio('conferma', { titolo: 'Eliminare il torneo?', testo: 'Il torneo verrà cancellato per tutti i partecipanti. Non si può annullare. Se vuoi conservarlo, esportalo prima.', ok: 'Elimina', azione: 'elimina', digitare: 'ELIMINA' });
   },
+  async 'chiudi-con-rivincita'(el) {
+    chiudiFoglio();
+    await chiudiTurnoOra({ rivincita: el.dataset.v === '1' });
+  },
   async 'conferma-ok'() {
     const f = S.sheet;
     if (f.digitare && val('conferma-testo').trim().toUpperCase() !== f.digitare) return toast(`Scrivi ${f.digitare} per confermare.`);
     if (f.casella) f.cambia = !!document.getElementById('conferma-casella')?.checked;
     chiudiFoglio();
-    if (f.azione === 'chiudi-turno') {
-      try {
-        const t = E.chiudiTurno(S.data);
-        await salva(t);
-        if (t.status === 'running') {
-          const n = E.turnoCorrente(t);
-          const fasi = [...new Set(Object.keys(t.rounds[n].tables).map((k) => E.etichettaTavolo(t, n, k)).filter(Boolean))];
-          toast(`Turno ${n} pronto${fasi.length && E.isElim(t) ? `: ${fasi.join(', ')}` : ''}.`);
-          vai(`#/t/${S.tid}/turno`);
-        }
-        window.scrollTo(0, 0);
-      } catch (e) { toast(e.message); }
-    } else if (f.azione === 'ritiro') {
+    if (f.azione === 'chiudi-turno') await chiudiTurnoOra({});
+    else if (f.azione === 'ritiro') {
       const t = E.ritiraCoppia(S.data, f.id);
       const avv = E.avvisoRiposiRitiro(t);
       salva(t);
@@ -1717,7 +1738,7 @@ let siglaAudio = null;
 function siglaAttiva() { try { return localStorage.getItem('sb-sigla') !== 'off'; } catch (e) { return true; } }
 function suonaSigla() {
   if (!siglaAttiva()) return;
-  siglaAudio = siglaAudio || new Audio('audio/sigla.mp3?v=28');
+  siglaAudio = siglaAudio || new Audio('audio/sigla.mp3?v=29');
   siglaAudio.volume = 0.9;
   try { siglaAudio.currentTime = 0; } catch (e) { /* non ancora caricata */ }
   siglaAudio.play().catch(() => { /* il telefono non l'ha permesso: niente musica */ });

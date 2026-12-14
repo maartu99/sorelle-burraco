@@ -381,8 +381,8 @@ function accoppiaInOrdine(lista, vietati) {
 }
 
 // Restituisce { tables: {1:{a,b}}, byes: {id: motivo}, avvisi: [] }
-export function generaTurno(t, turno) {
-  if (isElim(t)) return generaTurnoEliminazione(t, turno);
+export function generaTurno(t, turno, opz = {}) {
+  if (isElim(t)) return generaTurnoEliminazione(t, turno, opz);
   if (isClassifica(t)) return generaTurnoClassifica(t, turno);
   const sistema = t.config.sistema;
   const avvisi = [];
@@ -537,7 +537,9 @@ export function risultatiMancanti(r) {
   return Object.keys(r.tables).filter((k) => !r.results[k]).length;
 }
 
-export function chiudiTurno(t) {
+// opz.rivincita: nell'eliminazione, le due coppie con il posto già deciso giocano un'altra partita
+// (si sommano i punti delle due partite tra loro). Senza, restano ferme.
+export function chiudiTurno(t, opz = {}) {
   const n = turnoCorrente(t);
   const r = t.rounds[n];
   if (!r || r.closed) throw new Error('Nessun turno aperto.');
@@ -545,7 +547,7 @@ export function chiudiTurno(t) {
   const rounds = { ...t.rounds, [n]: { ...r, closed: true } };
   let next = { ...t, rounds };
   if (n >= t.config.turni) return { ...next, status: 'finished' };
-  const g = generaTurno(next, n + 1);
+  const g = generaTurno(next, n + 1, opz);
   rounds[n + 1] = { n: n + 1, tables: g.tables, byes: g.byes, results: {}, closed: false, avvisi: g.avvisi, ...(g.fermi && Object.keys(g.fermi).length ? { fermi: g.fermi } : {}) };
   return next;
 }
@@ -672,6 +674,7 @@ export function gruppiEliminazione(t, finoAlTurno) {
     const nuovo = new Map();
     const metti = (k, id) => { if (!nuovo.has(k)) nuovo.set(k, []); nuovo.get(k).push(id); };
     for (const [tav, tb] of Object.entries(r.tables)) {
+      if (tb.rivincita) continue; // la rivincita decide solo l'ordine tra le due coppie, non il gruppo
       const w = vincitore(r.results[tav]);
       const base = di[tb.a] ?? '';
       metti(base + 'V', w === 'b' ? tb.b : tb.a);
@@ -720,7 +723,17 @@ function accoppiaPiega(lista, giocate) {
   return null;
 }
 
-function generaTurnoEliminazione(t, turno) {
+// Coppie che al turno dopo non giocherebbero perché hanno già il posto deciso.
+export function fermiProssimoTurno(t) {
+  if (!isElim(t)) return [];
+  const n = turnoCorrente(t);
+  const r = t.rounds[n];
+  if (!r || r.closed || n >= t.config.turni) return [];
+  const chiuso = { ...t, rounds: { ...t.rounds, [n]: { ...r, closed: true } } };
+  return Object.keys(generaTurnoEliminazione(chiuso, n + 1).fermi);
+}
+
+function generaTurnoEliminazione(t, turno, opz = {}) {
   const tables = {};
   const fermi = {};
   const avvisi = [];
@@ -741,6 +754,13 @@ function generaTurnoEliminazione(t, turno) {
     }
   }
   coppie.forEach(([a, b, g], i) => { tables[i + 1] = { a, b, g }; });
+  const ferme = Object.keys(fermi);
+  if (opz.rivincita && ferme.length === 2) {
+    const ord = ordinaGruppi(ferme.map((id) => fermi[id]));
+    const [a, b] = ord.map((k) => ferme.find((id) => fermi[id] === k));
+    tables[Object.keys(tables).length + 1] = { a, b, g: '', rivincita: true };
+    return { tables, byes: {}, avvisi, fermi: {} };
+  }
   return { tables, byes: {}, avvisi, fermi };
 }
 
@@ -749,6 +769,25 @@ export function classificaEliminazione(t, finoAlTurno) {
   const { gruppi, ripescate, st } = gruppiEliminazione(t, finoAlTurno);
   const out = [];
   for (const [k, ids] of gruppi) for (const id of ids) out.push({ ...st[id], gruppo: k, ripescata: ripescate[id] || null });
+  // Rivincita tra due coppie dal posto già deciso: conta la somma dei punti delle partite tra loro.
+  for (const r of turniChiusiFino(t, finoAlTurno)) {
+    for (const tb of Object.values(r.tables)) {
+      if (!tb.rivincita) continue;
+      const ia = out.findIndex((x) => x.id === tb.a);
+      const ib = out.findIndex((x) => x.id === tb.b);
+      if (ia < 0 || ib < 0) continue;
+      const tot = { [tb.a]: 0, [tb.b]: 0 };
+      for (const r2 of turniChiusiFino(t, finoAlTurno)) for (const [k2, t2] of Object.entries(r2.tables)) {
+        const res = r2.results[k2];
+        if (!res || !((t2.a === tb.a && t2.b === tb.b) || (t2.a === tb.b && t2.b === tb.a))) continue;
+        tot[t2.a] += res.a; tot[t2.b] += res.b;
+      }
+      const [sopra, sotto] = ia < ib ? [ia, ib] : [ib, ia];
+      if (tot[out[sotto].id] > tot[out[sopra].id]) [out[sopra], out[sotto]] = [out[sotto], out[sopra]];
+      out[sopra] = { ...out[sopra], rivincita: tot };
+      out[sotto] = { ...out[sotto], rivincita: tot };
+    }
+  }
   return out.map((r, i) => ({ ...r, pos: i + 1, diff: r.fatti - r.subiti }));
 }
 
@@ -756,9 +795,14 @@ export function classificaEliminazione(t, finoAlTurno) {
 export function etichettaTavolo(t, turno, tav) {
   const r = t.rounds[turno];
   if (!isElim(t) || !r || !r.tables[tav]) return '';
+  if (r.tables[tav].rivincita) {
+    const cl = classificaEliminazione(t, turno - 1);
+    const p = Math.min(...[r.tables[tav].a, r.tables[tav].b].map((id) => cl.find((x) => x.id === id)?.pos || 99));
+    return `Rivincita per il ${p}° e ${p + 1}° posto`;
+  }
   const g = r.tables[tav].g || '';
   const conta = {};
-  for (const tb of Object.values(r.tables)) conta[tb.g || ''] = (conta[tb.g || ''] || 0) + 2;
+  for (const tb of Object.values(r.tables)) if (!tb.rivincita) conta[tb.g || ''] = (conta[tb.g || ''] || 0) + 2;
   let pos = 1;
   for (const k of ordinaGruppi(Object.keys(conta))) { if (k === g) break; pos += conta[k]; }
   const n = conta[g];
